@@ -902,11 +902,18 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
                 }
             }
         } else if auto_search && should_auto_search(input) {
-            println!("\n  {}[auto-search] Searching web for \"{}\"...{}", C_DIM, input, C_RESET);
+            println!("\n  {}[auto-search] Searching for \"{}\"...{}", C_DIM, input, C_RESET);
             match web_search(input, 5) {
                 Ok(results) => {
                     print_search_results(&results);
                     format_results_for_prompt(input, &results)
+                }
+                Err(e) if e == "No search results found." => {
+                    println!(
+                        "  {}No verified search results found for \"{}\". Skipping guess to avoid hallucination.{}\n",
+                        C_YELLOW, input, C_RESET
+                    );
+                    continue;
                 }
                 Err(_) => {
                     println!("  {}[offline fallback: continuing locally]{}", C_DIM, C_RESET);
