@@ -1,6 +1,7 @@
-//! Opt-in local web search module (zero external crates).
-//! Normal SREE inference remains 100% offline; network requests occur ONLY
-//! when the user explicitly runs `/search <query>` or `sree --search "query"`.
+//! Opt-in and auto-triggered web lookup module (zero external crates).
+//! Uses the official, open Wikipedia MediaWiki Search JSON API (no API key,
+//! no HTML scraping, no anti-bot challenges). Normal prompts stay offline unless
+//! `/search <query>`, `--search`, or auto-search on factual queries triggers.
 
 use std::process::Command;
 
@@ -26,35 +27,6 @@ pub fn url_encode(input: &str) -> String {
     out
 }
 
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Ok(h1), Ok(h2)) = (
-                std::str::from_utf8(&bytes[i + 1..i + 3])
-                    .map(|s| u8::from_str_radix(s, 16)),
-                Ok::<(), ()>(()),
-            ) {
-                if let Ok(val) = h1 {
-                    let _ = h2;
-                    out.push(val);
-                    i += 3;
-                    continue;
-                }
-            }
-        }
-        if bytes[i] == b'+' {
-            out.push(b' ');
-        } else {
-            out.push(bytes[i]);
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// Strip HTML tags and decode common HTML entities.
 pub fn clean_html(s: &str) -> String {
     let mut stripped = String::with_capacity(s.len());
@@ -75,6 +47,7 @@ pub fn clean_html(s: &str) -> String {
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&#x27;", "'")
+        .replace("&#039;", "'")
         .replace("&apos;", "'")
         .replace("&nbsp;", " ")
         .replace("&ndash;", "-")
@@ -83,109 +56,170 @@ pub fn clean_html(s: &str) -> String {
     decoded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn extract_ddg_url(raw_href: &str) -> String {
-    let unesc = raw_href.replace("&amp;", "&");
-    if let Some(idx) = unesc.find("uddg=") {
-        let rest = &unesc[idx + 5..];
-        let encoded = rest.split('&').next().unwrap_or(rest);
-        return percent_decode(encoded);
+fn unescape_json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('/') => out.push('/'),
+                Some('n') => out.push(' '),
+                Some('r') => {}
+                Some('t') => out.push(' '),
+                Some('u') => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                        if let Some(ch) = char::from_u32(code) {
+                            out.push(ch);
+                        }
+                    }
+                }
+                Some(other) => out.push(other),
+                None => break,
+            }
+        } else {
+            out.push(c);
+        }
     }
-    if unesc.starts_with("//") {
-        return format!("https:{}", unesc);
-    }
-    unesc
+    out
 }
 
-/// Parse DuckDuckGo HTML search results page.
-pub fn parse_ddg_html(html: &str, max_results: usize) -> Vec<SearchResult> {
-    let mut results = Vec::new();
-    let mut pos = 0usize;
-
-    while results.len() < max_results {
-        let Some(anchor_rel) = html[pos..].find("class=\"result__a\"") else {
-            break;
-        };
-        let anchor_pos = pos + anchor_rel;
-
-        // Extract href backwards from class="result__a" inside the same <a> tag
-        let tag_start = html[..anchor_pos].rfind("<a ").unwrap_or(anchor_pos);
-        let tag_end = html[anchor_pos..]
-            .find('>')
-            .map(|rel| anchor_pos + rel)
-            .unwrap_or(html.len());
-        let open_tag = &html[tag_start..tag_end];
-
-        let url = if let Some(h_idx) = open_tag.find("href=\"") {
-            let val = &open_tag[h_idx + 6..];
-            let end = val.find('"').unwrap_or(val.len());
-            extract_ddg_url(&val[..end])
-        } else {
-            String::new()
-        };
-
-        let title_end = html[tag_end..]
-            .find("</a>")
-            .map(|rel| tag_end + rel)
-            .unwrap_or(html.len());
-        let title = if tag_end + 1 <= title_end {
-            clean_html(&html[tag_end + 1..title_end])
-        } else {
-            String::new()
-        };
-
-        // Find the snippet within the next ~2000 chars before the next result anchor
-        let search_start = title_end;
-        let next_anchor = html[search_start..]
-            .find("class=\"result__a\"")
-            .map(|r| search_start + r)
-            .unwrap_or(html.len());
-        let block = &html[search_start..next_anchor];
-
-        let snippet = if let Some(sn_idx) = block.find("class=\"result__snippet\"") {
-            let sn_open_end = block[sn_idx..]
-                .find('>')
-                .map(|r| sn_idx + r + 1)
-                .unwrap_or(block.len());
-            let sn_close = block[sn_open_end..]
-                .find("</a>")
-                .or_else(|| block[sn_open_end..].find("</span>"))
-                .or_else(|| block[sn_open_end..].find("</div>"))
-                .map(|r| sn_open_end + r)
-                .unwrap_or(block.len());
-            clean_html(&block[sn_open_end..sn_close])
-        } else {
-            String::new()
-        };
-
-        if !title.is_empty() && !url.is_empty() {
-            results.push(SearchResult {
-                title,
-                url,
-                snippet,
-            });
+fn extract_json_string_field(obj: &str, field: &str) -> Option<String> {
+    let needle = format!("\"{}\":\"", field);
+    let start = obj.find(&needle)? + needle.len();
+    let bytes = obj.as_bytes();
+    let mut i = start;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
         }
+        if bytes[i] == b'"' {
+            return Some(unescape_json_str(&obj[start..i]));
+        }
+        i += 1;
+    }
+    None
+}
 
-        pos = next_anchor;
+fn extract_json_u64_field(obj: &str, field: &str) -> Option<u64> {
+    let needle = format!("\"{}\":", field);
+    let start = obj.find(&needle)? + needle.len();
+    let rest = obj[start..].trim_start();
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse::<u64>().ok()
+}
+
+/// Parse results from Wikipedia's `action=query&list=search&format=json` response.
+pub fn parse_wikipedia_json(json: &str, max_results: usize) -> Vec<SearchResult> {
+    let Some(search_idx) = json.find("\"search\":[") else {
+        return Vec::new();
+    };
+    let arr = &json[search_idx + "\"search\":[".len()..];
+    let mut results = Vec::new();
+    let mut i = 0usize;
+    let bytes = arr.as_bytes();
+
+    while i < bytes.len() && results.len() < max_results {
+        if bytes[i] == b']' {
+            break;
+        }
+        if bytes[i] == b'{' {
+            let start = i;
+            let mut depth = 0i32;
+            let mut in_str = false;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if in_str {
+                    if b == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b == b'"' {
+                        in_str = false;
+                    }
+                } else {
+                    match b {
+                        b'"' => in_str = true,
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                i += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                i += 1;
+            }
+            let obj = &arr[start..i];
+            if let Some(title) = extract_json_string_field(obj, "title") {
+                let snippet = extract_json_string_field(obj, "snippet")
+                    .map(|s| clean_html(&s))
+                    .unwrap_or_default();
+                let url = if let Some(pageid) = extract_json_u64_field(obj, "pageid") {
+                    format!("https://en.wikipedia.org/?curid={}", pageid)
+                } else {
+                    format!("https://en.wikipedia.org/wiki/{}", url_encode(&title))
+                };
+                results.push(SearchResult {
+                    title,
+                    url,
+                    snippet,
+                });
+            }
+        } else {
+            i += 1;
+        }
     }
 
     results
 }
 
-/// Fetch live web search results from DuckDuckGo HTML using Windows built-in `curl.exe`.
+/// Strip leading question phrasing so Wikipedia search hits the best matching articles.
+fn normalize_search_query(query: &str) -> String {
+    let q = query.trim().trim_end_matches(|c: char| c == '?' || c == '.' || c == '!');
+    let lower = q.to_lowercase();
+    for prefix in [
+        "who is the ", "who was the ", "who is ", "who was ",
+        "what is the ", "what is ", "what was ", "when did ",
+        "when is ", "when was ", "where is ", "tell me about ",
+        "search for ", "search ", "look up ", "find online ",
+    ] {
+        if lower.starts_with(prefix) && q.len() > prefix.len() + 2 {
+            return q[prefix.len()..].trim().to_string();
+        }
+    }
+    q.to_string()
+}
+
+/// Fetch live factual search results from Wikipedia's official JSON API using `curl.exe`.
 pub fn web_search(query: &str, max_results: usize) -> Result<Vec<SearchResult>, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Err("Search query cannot be empty.".to_string());
     }
 
-    let url = format!("https://html.duckduckgo.com/html/?q={}", url_encode(trimmed));
+    let cleaned_q = normalize_search_query(trimmed);
+    let url = format!(
+        "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&format=json&utf8=1&srlimit={}",
+        url_encode(&cleaned_q),
+        max_results.clamp(1, 8)
+    );
+
     let output = Command::new("curl.exe")
         .args([
             "-sL",
             "--max-time",
-            "12",
+            "10",
             "-A",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "SREE-Local-AI/1.0 (https://github.com/25it038-beep/sree)",
             &url,
         ])
         .output()
@@ -195,10 +229,10 @@ pub fn web_search(query: &str, max_results: usize) -> Result<Vec<SearchResult>, 
         return Err("Web search request failed (check your internet connection).".to_string());
     }
 
-    let html = String::from_utf8_lossy(&output.stdout);
-    let results = parse_ddg_html(&html, max_results);
+    let body = String::from_utf8_lossy(&output.stdout);
+    let results = parse_wikipedia_json(&body, max_results);
     if results.is_empty() {
-        return Err("No web search results returned.".to_string());
+        return Err("No search results found.".to_string());
     }
     Ok(results)
 }
@@ -211,7 +245,6 @@ pub fn should_auto_search(input: &str) -> bool {
         return false;
     }
 
-    // Clearly local/offline tasks: skip search
     let local_prefixes = [
         "write ", "code ", "debug ", "fix ", "refactor ", "implement ",
         "explain ", "teach ", "hello", "hi ", "hey", "thanks", "thank you",
@@ -222,7 +255,6 @@ pub fn should_auto_search(input: &str) -> bool {
         return false;
     }
 
-    // Real-time / temporal / factual lookup triggers
     let time_keywords = [
         "today", "yesterday", "tomorrow", "right now", "latest", "current ",
         "recent ", "news", "weather", "forecast", "temperature in",
@@ -236,7 +268,6 @@ pub fn should_auto_search(input: &str) -> bool {
         return true;
     }
 
-    // Concise factual who / when / what questions
     let factual_prefixes = [
         "who is ", "who was ", "who invented ", "who created ", "who founded ",
         "who owns ", "who runs ", "who made ",
@@ -248,12 +279,9 @@ pub fn should_auto_search(input: &str) -> bool {
     factual_prefixes.iter().any(|p| q.starts_with(p))
 }
 
-/// Format search results into compact context for the local SREE model.
+/// Format search results into compact grounded context for the local SREE model.
 pub fn format_results_for_prompt(query: &str, results: &[SearchResult]) -> String {
-    let mut prompt = format!(
-        "Web search results for \"{}\":\n\n",
-        query.trim()
-    );
+    let mut prompt = format!("Search results for \"{}\":\n\n", query.trim());
     for (i, r) in results.iter().enumerate() {
         prompt.push_str(&format!("[{}] {}\n", i + 1, r.title));
         if !r.snippet.is_empty() {
@@ -261,6 +289,6 @@ pub fn format_results_for_prompt(query: &str, results: &[SearchResult]) -> Strin
         }
         prompt.push_str(&format!("    Source: {}\n\n", r.url));
     }
-    prompt.push_str("Using only the search results above, answer the user's question clearly and concisely, citing source numbers like [1].");
+    prompt.push_str("Answer the user's question concisely using the search results above and cite source numbers like [1].");
     prompt
 }

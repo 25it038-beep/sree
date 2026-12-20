@@ -106,15 +106,12 @@ mod tests {
     #[test]
     fn test_search_parse_and_encode() {
         assert_eq!(super::search::url_encode("rust ai cli"), "rust+ai+cli");
-        let sample = r##"
-            <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fdocs">Example &amp; Docs</a>
-            <a class="result__snippet" href="#">Fast <b>local</b> AI guide.</a>
-        "##;
-        let res = super::search::parse_ddg_html(sample, 5);
+        let sample = r#"{"query":{"search":[{"title":"Nvidia","pageid":39120,"snippet":"<span class=\"searchmatch\">Nvidia</span> Corporation is an American technology company."}]}}"#;
+        let res = super::search::parse_wikipedia_json(sample, 5);
         assert_eq!(res.len(), 1);
-        assert_eq!(res[0].title, "Example & Docs");
-        assert_eq!(res[0].url, "https://example.com/docs");
-        assert_eq!(res[0].snippet, "Fast local AI guide.");
+        assert_eq!(res[0].title, "Nvidia");
+        assert_eq!(res[0].url, "https://en.wikipedia.org/?curid=39120");
+        assert_eq!(res[0].snippet, "Nvidia Corporation is an American technology company.");
 
         assert!(super::search::should_auto_search("who is the CEO of NVIDIA?"));
         assert!(super::search::should_auto_search("when did Rust 1.0 release?"));
