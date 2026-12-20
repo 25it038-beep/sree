@@ -8,6 +8,7 @@
 /target-v7/
 /target-v8/
 /target-ram/
+/target-final/
 Cargo.lock
 
 # Large model files (distributed via GitHub Releases / Git LFS)

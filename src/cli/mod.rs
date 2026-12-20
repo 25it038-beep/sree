@@ -189,8 +189,8 @@ fn print_banner(model_loaded: bool, mem_note: Option<&str>, runtime_label: &str,
         );
     }
     println!(
-        "  {}\u{2502}{}  {}[hint]{}  > type {}exit{}, {}/clear{}, {}/memory{}, or {}Ctrl+C{} to stop",
-        C_BORDER, C_RESET, C_DIM, C_RESET, C_YELLOW, C_RESET, C_YELLOW, C_RESET, C_YELLOW, C_RESET, C_YELLOW, C_RESET
+        "  {}\u{2502}{}  {}[hint]{}  > type {}exit{}, {}/clear{}, {}/resume{}, {}/memory{}, or {}Ctrl+C{}",
+        C_BORDER, C_RESET, C_DIM, C_RESET, C_YELLOW, C_RESET, C_YELLOW, C_RESET, C_YELLOW, C_RESET, C_YELLOW, C_RESET, C_YELLOW, C_RESET
     );
     println!("  {}\u{2570}{}\u{256f}{}", C_BORDER, bar, C_RESET);
     println!();
@@ -753,14 +753,9 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
     );
     print_banner(true, Some(&mem_note), &runtime_label, true);
 
-    let mut history: Vec<ChatMessage> = if cfg.save_history {
-        load_history()
-    } else {
-        Vec::new()
-    };
-    if !history.is_empty() {
-        println!("  (Restored {} previous messages from local history. Type /clear to reset.)\n", history.len());
-    }
+    // Start every new session clean for instant first-token latency.
+    // Users can type `/resume` to reload saved local history from previous sessions.
+    let mut history: Vec<ChatMessage> = Vec::new();
 
     let mut sampler = make_sampler();
     let params = sampling_params_from_cfg(cfg);
@@ -794,6 +789,17 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
                 println!("Goodbye!");
                 break;
             }
+            "/resume" => {
+                let loaded = load_history();
+                if loaded.is_empty() {
+                    println!("No saved local history found.\n");
+                } else {
+                    history = loaded;
+                    state.reset();
+                    println!("Restored {} messages from local history.\n", history.len());
+                }
+                continue;
+            }
             "/clear" => {
                 history.clear();
                 state.reset();
@@ -824,7 +830,7 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
                 continue;
             }
             "/help" => {
-                println!("Commands: exit, /clear, /info, /memory, /help\n");
+                println!("Commands: exit, /clear, /resume, /info, /memory, /help\n");
                 continue;
             }
             _ => {}
