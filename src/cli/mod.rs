@@ -5,7 +5,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::config::{clear_history, load_history, save_history, ChatMessage, Config, APP_NAME, APP_VERSION, DEVELOPER, STUDIO_URL};
 use crate::gguf::GgufFile;
@@ -37,32 +38,114 @@ pub fn install_ctrl_c_handler() {
                 handler: Option<extern "system" fn(u32) -> i32>,
                 add: i32,
             ) -> i32;
+            fn GetStdHandle(n_std_handle: u32) -> isize;
+            fn GetConsoleMode(h_console_handle: isize, lp_mode: *mut u32) -> i32;
+            fn SetConsoleMode(h_console_handle: isize, dw_mode: u32) -> i32;
         }
         SetConsoleCtrlHandler(Some(console_ctrl_handler), 1);
+
+        // Enable ANSI/VT100 escape sequences in PowerShell 5.1 & Windows Terminal
+        const STD_OUTPUT_HANDLE: u32 = 0xffff_fff5; // -11i32 as u32
+        const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+        let h = GetStdHandle(STD_OUTPUT_HANDLE);
+        if h != 0 && h != -1 {
+            let mut mode: u32 = 0;
+            if GetConsoleMode(h, &mut mode) != 0 {
+                SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+            }
+        }
     }
 }
 
-pub fn print_banner(model_loaded: bool, mem_note: Option<&str>) {
+const C_RESET: &str = "\x1b[0m";
+const C_BOLD: &str = "\x1b[1m";
+const C_DIM: &str = "\x1b[2m";
+const C_CYAN: &str = "\x1b[38;5;45m";
+const C_BLUE: &str = "\x1b[38;5;75m";
+const C_GREEN: &str = "\x1b[38;5;84m";
+const C_YELLOW: &str = "\x1b[38;5;221m";
+const C_RED: &str = "\x1b[38;5;203m";
+const C_BORDER: &str = "\x1b[38;5;240m";
+
+fn print_banner(model_loaded: bool, mem_note: Option<&str>, animate: bool) {
+    let mut out = io::stdout();
     println!();
-    println!("  \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557} \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}");
-    println!("  \u{2588}\u{2588}\u{2554}\u{2550}\u{2550}\u{2550}\u{2550}\u{255d}\u{2588}\u{2588}\u{2554}\u{2550}\u{2550}\u{2588}\u{2588}\u{2557}\u{2588}\u{2588}\u{2554}\u{2550}\u{2550}\u{2550}\u{2550}\u{255d}\u{2588}\u{2588}\u{2554}\u{2550}\u{2550}\u{2550}\u{2550}\u{255d}");
-    println!("  \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2554}\u{255d}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}  \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}");
-    println!("  \u{255a}\u{2550}\u{2550}\u{2550}\u{2550}\u{2588}\u{2588}\u{2551}\u{2588}\u{2588}\u{2554}\u{2550}\u{2550}\u{2588}\u{2588}\u{2557}\u{2588}\u{2588}\u{2554}\u{2550}\u{2550}\u{255d}  \u{2588}\u{2588}\u{2554}\u{2550}\u{2550}\u{255d}");
-    println!("  \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2551}\u{2588}\u{2588}\u{2551}  \u{2588}\u{2588}\u{2551}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}");
-    println!("  \u{255a}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{255d}\u{255a}\u{2550}\u{255d}  \u{255a}\u{2550}\u{255d}\u{255a}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{255d}\u{255a}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{255d}");
-    println!();
-    println!("       SREE LOCAL AI v{}", APP_VERSION);
-    println!("  Intelligence That Powers Possibility");
-    println!("     Developed by {}", DEVELOPER);
-    println!("  {}", STUDIO_URL);
-    println!();
-    println!("  Model       : {}", if model_loaded { "Loaded" } else { "Not Loaded" });
-    println!("  Runtime     : Local CPU");
-    println!("  Inference   : {}", if model_loaded { "Ready" } else { "Unavailable" });
-    println!("  Connection  : Offline");
-    if let Some(note) = mem_note {
-        println!("  Memory      : {}", note);
+    let logo_lines = [
+        "  \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557} \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}",
+        "  \u{2588}\u{2588}\u{2554}\u{2550}\u{2550}\u{2550}\u{2550}\u{255d}\u{2588}\u{2588}\u{2554}\u{2550}\u{2550}\u{2588}\u{2588}\u{2557}\u{2588}\u{2588}\u{2554}\u{2550}\u{2550}\u{2550}\u{2550}\u{255d}\u{2588}\u{2588}\u{2554}\u{2550}\u{2550}\u{2550}\u{2550}\u{255d}",
+        "  \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2554}\u{255d}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}  \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}",
+        "  \u{255a}\u{2550}\u{2550}\u{2550}\u{2550}\u{2588}\u{2588}\u{2551}\u{2588}\u{2588}\u{2554}\u{2550}\u{2550}\u{2588}\u{2588}\u{2557}\u{2588}\u{2588}\u{2554}\u{2550}\u{2550}\u{255d}  \u{2588}\u{2588}\u{2554}\u{2550}\u{2550}\u{255d}",
+        "  \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2551}\u{2588}\u{2588}\u{2551}  \u{2588}\u{2588}\u{2551}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}",
+        "  \u{255a}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{255d}\u{255a}\u{2550}\u{255d}  \u{255a}\u{2550}\u{255d}\u{255a}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{255d}\u{255a}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{255d}",
+    ];
+    for line in logo_lines {
+        println!("{}{}{}{}", C_BOLD, C_CYAN, line, C_RESET);
+        if animate {
+            let _ = out.flush();
+            thread::sleep(Duration::from_millis(22));
+        }
     }
+
+    println!();
+    println!("  {}{}SREE LOCAL AI v{}{}  {}·{}  {}Intelligence That Powers Possibility{}", C_BOLD, C_BLUE, APP_VERSION, C_RESET, C_DIM, C_RESET, C_DIM, C_RESET);
+    println!("  {}Developed by {}{}{}", C_DIM, C_RESET, DEVELOPER, C_RESET);
+    println!("  {}{}{}", C_BLUE, STUDIO_URL, C_RESET);
+    println!();
+
+    // Framed ASCII chat-transcript card (pure terminal UI, inspired by group-chat-transcript)
+    let status_dot = if model_loaded {
+        format!("{}● Ready{}", C_GREEN, C_RESET)
+    } else {
+        format!("{}● Unavailable{}", C_RED, C_RESET)
+    };
+    let bar = "\u{2500}".repeat(62);
+    println!("  {}\u{256d}{}\u{256e}{}", C_BORDER, bar, C_RESET);
+    println!(
+        "  {}\u{2502}{}  {}Model{}: {}   {}Runtime{}: Local CPU   {}Net{}: Offline   {}│{}",
+        C_BORDER, C_RESET, C_BOLD, C_RESET, if model_loaded { format!("{}Loaded{}", C_GREEN, C_RESET) } else { format!("{}Missing{}", C_RED, C_RESET) },
+        C_BOLD, C_RESET, C_BOLD, C_RESET, C_BORDER, C_RESET
+    );
+    if let Some(note) = mem_note {
+        println!(
+            "  {}\u{2502}{}  {}Status{}: {}   {}·{}  {}{}{}",
+            C_BORDER, C_RESET, C_BOLD, C_RESET, status_dot, C_DIM, C_RESET, C_DIM, note, C_RESET
+        );
+    } else {
+        println!(
+            "  {}\u{2502}{}  {}Status{}: {}",
+            C_BORDER, C_RESET, C_BOLD, C_RESET, status_dot
+        );
+    }
+    println!("  {}\u{251c}{}\u{2524}{}", C_BORDER, bar, C_RESET);
+
+    if animate && model_loaded {
+        let frames = [
+            "  \u{2502}  [user]  > initializing local engine.   ",
+            "  \u{2502}  [user]  > initializing local engine..  ",
+            "  \u{2502}  [user]  > initializing local engine... ",
+            "  \u{2502}  [sree]  > local chat transcript ready. ",
+        ];
+        for (idx, frame) in frames.iter().enumerate() {
+            if idx > 0 {
+                print!("\r");
+            }
+            let color = if idx == frames.len() - 1 { C_GREEN } else { C_CYAN };
+            print!("{}{}{}", color, frame, C_RESET);
+            let _ = out.flush();
+            thread::sleep(Duration::from_millis(85));
+        }
+        println!();
+    } else {
+        println!(
+            "  {}\u{2502}{}  {}[sree]{}  > local chat transcript ready.",
+            C_BORDER, C_RESET, C_GREEN, C_RESET
+        );
+    }
+    println!(
+        "  {}\u{2502}{}  {}[hint]{}  > type {}exit{}, {}/clear{}, {}/memory{}, or {}Ctrl+C{} to stop",
+        C_BORDER, C_RESET, C_DIM, C_RESET, C_YELLOW, C_RESET, C_YELLOW, C_RESET, C_YELLOW, C_RESET, C_YELLOW, C_RESET
+    );
+    println!("  {}\u{2570}{}\u{256f}{}", C_BORDER, bar, C_RESET);
     println!();
 }
 
@@ -595,7 +678,7 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
     let (mut model, _path, load_time) = match load_verified_model(cfg, model_override) {
         Ok(m) => m,
         Err(e) => {
-            print_banner(false, None);
+            print_banner(false, None, false);
             eprintln!("Error: {}", e);
             return 1;
         }
@@ -604,12 +687,12 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
     let mut state = model.new_state(cfg.context_length);
     let mem = query_memory_stats();
     let mem_note = format!(
-        "{} RSS | Load {:.0} ms | {} threads",
+        "{} RSS · Load {:.0} ms · {} threads",
         format_bytes(mem.process_rss_bytes),
         load_time.as_secs_f64() * 1000.0,
         cfg.threads
     );
-    print_banner(true, Some(&mem_note));
+    print_banner(true, Some(&mem_note), true);
 
     let mut history: Vec<ChatMessage> = if cfg.save_history {
         load_history()
@@ -626,7 +709,7 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
     let stdout = io::stdout();
 
     loop {
-        print!("You > ");
+        print!("{}{}You  >{} ", C_BOLD, C_CYAN, C_RESET);
         let _ = stdout.lock().flush();
 
         let mut line = String::new();
@@ -713,7 +796,7 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
         }
 
         state.reset();
-        print!("\nSREE > ");
+        print!("\n{}{}SREE >{} ", C_BOLD, C_GREEN, C_RESET);
         let _ = stdout.lock().flush();
 
         CANCEL_FLAG.store(false, Ordering::Relaxed);
@@ -737,9 +820,22 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
 
         match result {
             Ok((response, stats)) => {
-                println!("\n");
+                println!();
+                let tps = stats.tokens_per_sec();
                 if stats.interrupted {
-                    println!("  [Interrupted after {} tokens]\n", stats.generated_tokens);
+                    println!(
+                        "  {}↳ [interrupted] {} tokens · {:.1} tok/s{}\n",
+                        C_YELLOW, stats.generated_tokens, tps, C_RESET
+                    );
+                } else {
+                    println!(
+                        "  {}↳ {} tokens · {:.1} tok/s · {:.1}s{}\n",
+                        C_DIM,
+                        stats.generated_tokens,
+                        tps,
+                        (stats.prefill_time + stats.decode_time).as_secs_f64(),
+                        C_RESET
+                    );
                 }
                 if !response.trim().is_empty() {
                     history.push(ChatMessage {
@@ -752,7 +848,7 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
                 }
             }
             Err(e) => {
-                println!("\n\nInference error: {}\n", e);
+                println!("\n\n{}Inference error: {}{}\n", C_RED, e, C_RESET);
                 history.pop(); // remove failed user message
             }
         }

@@ -2,6 +2,7 @@
 /target/
 /target-fast/
 /target-v2/
+/target-v3/
 Cargo.lock
 
 # Large model files (distributed via GitHub Releases / Git LFS)
