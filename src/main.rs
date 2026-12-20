@@ -8,6 +8,7 @@ mod gpu;
 mod inference;
 mod memory;
 mod sampling;
+mod search;
 mod tensor;
 mod tokenizer;
 
@@ -100,5 +101,19 @@ mod tests {
             h.finalize_hex(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn test_search_parse_and_encode() {
+        assert_eq!(super::search::url_encode("rust ai cli"), "rust+ai+cli");
+        let sample = r##"
+            <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fdocs">Example &amp; Docs</a>
+            <a class="result__snippet" href="#">Fast <b>local</b> AI guide.</a>
+        "##;
+        let res = super::search::parse_ddg_html(sample, 5);
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].title, "Example & Docs");
+        assert_eq!(res[0].url, "https://example.com/docs");
+        assert_eq!(res[0].snippet, "Fast local AI guide.");
     }
 }

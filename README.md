@@ -35,9 +35,10 @@ irm https://raw.githubusercontent.com/25it038-beep/sree/main/scripts/install.ps1
 | `sree --verify` | Compute/verify SHA-256 checksum |
 | `sree --clear` | Clear terminal and saved history |
 | `sree --prompt "text"` | Single-prompt streaming execution |
+| `sree --search "query"` | Opt-in web search summarized locally |
 | `sree --update` | Update executable safely via PowerShell |
 
-Interactive commands inside `sree`: `exit`, `/clear`, `/info`, `/memory`, `/help`. Press `Ctrl+C` during generation to interrupt without closing the session.
+Interactive commands inside `sree`: `exit`, `/search <query>`, `/clear`, `/resume`, `/info`, `/memory`, `/help`. Press `Ctrl+C` during generation to interrupt without closing the session.
 
 ## Building From Source
 

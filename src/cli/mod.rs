@@ -13,6 +13,7 @@ use crate::gguf::GgufFile;
 use crate::inference::{format_chat_prompt, generate_stream, Lfm2Model};
 use crate::memory::{format_bytes, query_memory_stats, sha256_file};
 use crate::sampling::{Sampler, SamplingParams};
+use crate::search::{format_results_for_prompt, web_search, SearchResult};
 
 /// Global cancellation flag toggled by Ctrl+C during active generation.
 static CANCEL_FLAG: AtomicBool = AtomicBool::new(false);
@@ -189,7 +190,7 @@ fn print_banner(model_loaded: bool, mem_note: Option<&str>, runtime_label: &str,
         );
     }
     println!(
-        "  {}\u{2502}{}  {}[hint]{}  > type {}exit{}, {}/clear{}, {}/resume{}, {}/memory{}, or {}Ctrl+C{}",
+        "  {}\u{2502}{}  {}[hint]{}  > type {}/search <q>{}, {}/clear{}, {}/resume{}, {}exit{}, or {}Ctrl+C{}",
         C_BORDER, C_RESET, C_DIM, C_RESET, C_YELLOW, C_RESET, C_YELLOW, C_RESET, C_YELLOW, C_RESET, C_YELLOW, C_RESET, C_YELLOW, C_RESET
     );
     println!("  {}\u{2570}{}\u{256f}{}", C_BORDER, bar, C_RESET);
@@ -214,6 +215,7 @@ pub fn print_help() {
     println!("  --benchmark            Run a real local inference benchmark");
     println!("  --clear                Clear terminal screen and saved conversation history");
     println!("  --prompt \"text\"        Run single-prompt generation and exit");
+    println!("  --search \"query\"       Run live web search (opt-in) and summarize locally");
     println!("  --verify               Compute and verify SHA-256 checksum of the model");
     println!("  --update               Check and install SREE updates via PowerShell updater");
     println!();
@@ -229,7 +231,9 @@ pub fn print_help() {
     println!();
     println!("INTERACTIVE COMMANDS:");
     println!("  exit, quit             Close interactive session");
+    println!("  /search <query>        Opt-in web search summarized locally by SREE");
     println!("  /clear                 Clear current conversation history and KV cache");
+    println!("  /resume                Restore saved local conversation history");
     println!("  /info                  Show loaded model specs");
     println!("  /memory                Show RAM consumption");
     println!("  /help                  Show interactive commands");
@@ -252,6 +256,7 @@ enum Action {
     Verify,
     Update,
     Prompt(String),
+    Search(String),
 }
 
 struct ParsedArgs {
@@ -299,6 +304,13 @@ fn parse_args() -> Result<ParsedArgs, String> {
                     return Err("Missing text after --prompt".to_string());
                 }
                 parsed.action = Action::Prompt(args[i].clone());
+            }
+            "--search" | "-s" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err("Missing query after --search".to_string());
+                }
+                parsed.action = Action::Search(args[i].clone());
             }
             "--model-path" => {
                 i += 1;
@@ -509,6 +521,7 @@ pub fn run() -> i32 {
         Action::Update => run_updater(&cfg),
         Action::Benchmark => run_benchmark(&cfg, parsed.model_override.as_deref()),
         Action::Prompt(text) => run_single_prompt(&cfg, parsed.model_override.as_deref(), &text),
+        Action::Search(query) => run_single_search(&cfg, parsed.model_override.as_deref(), &query),
         Action::Interactive => run_interactive(&cfg, parsed.model_override.as_deref()),
     }
 }
@@ -591,6 +604,30 @@ fn sampling_params_from_cfg(cfg: &Config) -> SamplingParams {
         frequency_penalty: cfg.frequency_penalty,
         repeat_last_n: 128,
     }
+}
+
+fn print_search_results(results: &[SearchResult]) {
+    println!();
+    println!("  {}{}Sources ({}):{}", C_BOLD, C_CYAN, results.len(), C_RESET);
+    for (i, r) in results.iter().enumerate() {
+        println!("  {}[{}]{} {}", C_CYAN, i + 1, C_RESET, r.title);
+        println!("      {}{}{}", C_DIM, r.url, C_RESET);
+    }
+    println!();
+}
+
+fn run_single_search(cfg: &Config, model_override: Option<&Path>, query: &str) -> i32 {
+    println!("Searching web for \"{}\" ...", query);
+    let results = match web_search(query, 5) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Search error: {}", e);
+            return 1;
+        }
+    };
+    print_search_results(&results);
+    let grounded_prompt = format_results_for_prompt(query, &results);
+    run_single_prompt(cfg, model_override, &grounded_prompt)
 }
 
 fn run_single_prompt(cfg: &Config, model_override: Option<&Path>, prompt: &str) -> i32 {
@@ -830,15 +867,36 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
                 continue;
             }
             "/help" => {
-                println!("Commands: exit, /clear, /resume, /info, /memory, /help\n");
+                println!("Commands: exit, /search <query>, /clear, /resume, /info, /memory, /help\n");
                 continue;
             }
             _ => {}
         }
 
+        let effective_prompt = if let Some(q) = input.strip_prefix("/search ") {
+            let query = q.trim();
+            if query.is_empty() {
+                println!("Usage: /search <query>\n");
+                continue;
+            }
+            println!("\n  {}Searching web for \"{}\"...{}", C_DIM, query, C_RESET);
+            match web_search(query, 5) {
+                Ok(results) => {
+                    print_search_results(&results);
+                    format_results_for_prompt(query, &results)
+                }
+                Err(e) => {
+                    println!("  {}Search error: {}{}\n", C_RED, e, C_RESET);
+                    continue;
+                }
+            }
+        } else {
+            input.to_string()
+        };
+
         history.push(ChatMessage {
             role: "user".to_string(),
-            content: input.to_string(),
+            content: effective_prompt,
         });
 
         // Build ChatML prompt and trim oldest turn pairs if needed to fit context window
