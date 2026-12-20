@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "SREE";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const DEVELOPER: &str = "HS AI Solutions";
+pub const STUDIO_URL: &str = "https://hs-ai-studio-4i7i-p38fbusgb-harshanseliyan28-1638s-projects.vercel.app/";
 pub const DEFAULT_MODEL_NAME: &str = "Neuro.gguf";
 
 #[derive(Debug, Clone)]
@@ -35,15 +37,15 @@ impl Default for Config {
         Self {
             model_path: None,
             model_sha256: None,
-            context_length: 2048,
-            max_tokens: 512,
+            context_length: 4096,
+            max_tokens: 0, // 0 = unlimited (until stop token, Ctrl+C, or context limit)
             temperature: 0.7,
             top_k: 40,
             top_p: 0.9,
             repeat_penalty: 1.1,
             frequency_penalty: 0.0,
             threads,
-            system_prompt: "You are SREE, a fast, helpful local AI assistant.".to_string(),
+            system_prompt: "You are SREE, a fast, helpful local AI assistant developed by HS AI Solutions.".to_string(),
             save_history: true,
             stream: true,
             release_repo: "25it038-beep/sree".to_string(),
@@ -155,7 +157,7 @@ impl Config {
                 }
                 "max_tokens" => {
                     if let Ok(n) = val.parse::<usize>() {
-                        self.max_tokens = n.clamp(1, 8192);
+                        self.max_tokens = n; // 0 = unlimited
                     }
                 }
                 "temperature" => {

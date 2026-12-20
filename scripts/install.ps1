@@ -127,8 +127,8 @@ try {
         @"
 # SREE Local AI Configuration
 model_path = "$escapedModel"
-$modelHashLine context_length = 2048
-max_tokens = 512
+$modelHashLine context_length = 4096
+max_tokens = 0
 temperature = 0.700
 top_k = 40
 top_p = 0.900

@@ -1,6 +1,7 @@
 # Build artifacts
 /target/
 /target-fast/
+/target-v2/
 Cargo.lock
 
 # Large model files (distributed via GitHub Releases / Git LFS)

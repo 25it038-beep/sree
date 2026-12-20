@@ -830,8 +830,13 @@ where
     model.tokenizer.reset_stream();
     let t_decode = Instant::now();
     let mut next_tok = sampler.sample(&mut state.logits, &state.tokens, params);
+    let token_limit = if max_tokens == 0 {
+        state.context_length.saturating_sub(state.pos)
+    } else {
+        max_tokens
+    };
 
-    for step in 0..max_tokens {
+    for step in 0..token_limit {
         if cancel_flag.load(Ordering::Relaxed) {
             interrupted = true;
             break;
@@ -851,7 +856,7 @@ where
         }
         generated_tokens += 1;
 
-        if step + 1 >= max_tokens || state.pos >= state.context_length {
+        if step + 1 >= token_limit || state.pos >= state.context_length {
             break;
         }
 

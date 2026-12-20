@@ -1,7 +1,8 @@
 # SREE – Ultra-Lightweight Local AI CLI
 
 **Intelligence That Powers Possibility**  
-*powered by HS AI Solutions*
+*Developed by HS AI Solutions*  
+Website: https://hs-ai-studio-4i7i-p38fbusgb-harshanseliyan28-1638s-projects.vercel.app/
 
 SREE is a standalone, 100% local AI assistant for Windows PowerShell built from scratch in pure native Rust with **zero external AI runtime dependencies** — no Ollama, no llama.cpp, no Python, no Node.js, and no cloud APIs.
 

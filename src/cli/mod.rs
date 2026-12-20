@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::config::{clear_history, load_history, save_history, ChatMessage, Config, APP_NAME, APP_VERSION};
+use crate::config::{clear_history, load_history, save_history, ChatMessage, Config, APP_NAME, APP_VERSION, DEVELOPER, STUDIO_URL};
 use crate::gguf::GgufFile;
 use crate::inference::{format_chat_prompt, generate_stream, Lfm2Model};
 use crate::memory::{format_bytes, query_memory_stats, sha256_file};
@@ -53,7 +53,8 @@ pub fn print_banner(model_loaded: bool, mem_note: Option<&str>) {
     println!();
     println!("       SREE LOCAL AI v{}", APP_VERSION);
     println!("  Intelligence That Powers Possibility");
-    println!("     powered by HS AI Solutions");
+    println!("     Developed by {}", DEVELOPER);
+    println!("  {}", STUDIO_URL);
     println!();
     println!("  Model       : {}", if model_loaded { "Loaded" } else { "Not Loaded" });
     println!("  Runtime     : Local CPU");
@@ -66,8 +67,9 @@ pub fn print_banner(model_loaded: bool, mem_note: Option<&str>) {
 }
 
 pub fn print_help() {
-    println!("{} v{} - Standalone Local AI CLI (powered by HS AI Solutions)", APP_NAME, APP_VERSION);
+    println!("{} v{} - Standalone Local AI CLI (Developed by {})", APP_NAME, APP_VERSION, DEVELOPER);
     println!("Intelligence That Powers Possibility");
+    println!("Website: {}", STUDIO_URL);
     println!();
     println!("USAGE:");
     println!("  sree [OPTIONS]");
@@ -87,8 +89,8 @@ pub fn print_help() {
     println!();
     println!("GENERATION FLAGS:");
     println!("  --model-path <path>    Override path to GGUF model file");
-    println!("  --ctx <tokens>         Context window length (default: 2048)");
-    println!("  --max-tokens <n>       Maximum tokens to generate per turn (default: 512)");
+    println!("  --ctx <tokens>         Context window length (default: 4096)");
+    println!("  --max-tokens <n>       Max tokens per turn; 0 = unlimited (default: 0)");
     println!("  --temp <float>         Sampling temperature; 0 = greedy (default: 0.7)");
     println!("  --top-k <n>            Top-K sampling limit (default: 40)");
     println!("  --top-p <float>        Top-P nucleus probability (default: 0.9)");
@@ -264,7 +266,7 @@ pub fn run() -> i32 {
         cfg.context_length = v.clamp(128, 32768);
     }
     if let Some(v) = parsed.max_tokens {
-        cfg.max_tokens = v.clamp(1, 8192);
+        cfg.max_tokens = v; // 0 = unlimited
     }
     if let Some(v) = parsed.temp {
         cfg.temperature = v.clamp(0.0, 2.0);
@@ -288,7 +290,8 @@ pub fn run() -> i32 {
             0
         }
         Action::Version => {
-            println!("{} {} (powered by HS AI Solutions)", APP_NAME, APP_VERSION);
+            println!("{} {} (Developed by {})", APP_NAME, APP_VERSION, DEVELOPER);
+            println!("{}", STUDIO_URL);
             0
         }
         Action::Clear => {
@@ -691,7 +694,12 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
         });
 
         // Build ChatML prompt and trim oldest turn pairs if needed to fit context window
-        let max_prompt_tokens = state.context_length.saturating_sub(cfg.max_tokens.min(state.context_length / 2));
+        let reserve = if cfg.max_tokens == 0 {
+            256.min(state.context_length / 4)
+        } else {
+            cfg.max_tokens.min(state.context_length / 2)
+        };
+        let max_prompt_tokens = state.context_length.saturating_sub(reserve);
         let mut prompt_tokens = model.tokenizer.encode(
             &format_chat_prompt(&cfg.system_prompt, &history),
             model.tokenizer.add_bos,
