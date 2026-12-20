@@ -328,6 +328,8 @@ pub struct GgufFile {
 impl GgufFile {
     pub fn open(path: &Path) -> Result<Self, GgufError> {
         let mmap = MappedFile::open(path)?;
+        // Load entire model into physical RAM upfront to prevent inference page faults
+        mmap.prefault_all();
         let data = mmap.as_slice();
         let mut cursor = Cursor::new(data);
 

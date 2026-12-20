@@ -108,6 +108,22 @@ impl MappedFile {
         }
     }
 
+    /// Touch every 4 KiB page so Windows loads the entire GGUF model into physical RAM
+    /// upfront (eliminates page faults and disk stalls during inference).
+    pub fn prefault_all(&self) {
+        let slice = self.as_slice();
+        let mut acc: u8 = 0;
+        let mut i = 0usize;
+        while i < slice.len() {
+            acc = acc.wrapping_add(unsafe { std::ptr::read_volatile(&slice[i]) });
+            i += 4096;
+        }
+        if !slice.is_empty() {
+            acc = acc.wrapping_add(unsafe { std::ptr::read_volatile(&slice[slice.len() - 1]) });
+        }
+        std::hint::black_box(acc);
+    }
+
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0

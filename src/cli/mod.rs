@@ -746,7 +746,7 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
         })
         .unwrap_or_else(|| "Local CPU".to_string());
     let mem_note = format!(
-        "{} RSS · Load {:.0} ms · {} threads",
+        "{} RSS (full RAM) · Load {:.0} ms · {} threads",
         format_bytes(mem.process_rss_bytes),
         load_time.as_secs_f64() * 1000.0,
         cfg.threads
