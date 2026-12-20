@@ -78,11 +78,58 @@ fn print_banner(model_loaded: bool, mem_note: Option<&str>, animate: bool) {
         "  \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2551}\u{2588}\u{2588}\u{2551}  \u{2588}\u{2588}\u{2551}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2557}",
         "  \u{255a}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{255d}\u{255a}\u{2550}\u{255d}  \u{255a}\u{2550}\u{255d}\u{255a}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{255d}\u{255a}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{2550}\u{255d}",
     ];
-    for line in logo_lines {
-        println!("{}{}{}{}", C_BOLD, C_CYAN, line, C_RESET);
-        if animate {
+    if animate {
+        // Glitch-title-settle animation: scrambled ASCII glyphs rapidly lock left-to-right into SREE
+        const GLYPHS: &[char] = &['#', '%', '@', '&', '*', '$', '/', '\\', '?', '!', '\u{2591}', '\u{2592}', '\u{2593}'];
+        let max_len = logo_lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+        let frames = 10usize;
+        let mut seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x5eed_1234);
+
+        let mut next_u64 = || -> u64 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+
+        for f in 0..=frames {
+            if f > 0 {
+                // Move cursor back up to top of the 6-line logo block
+                print!("\x1b[{}A", logo_lines.len());
+            }
+            let settled_cols = (max_len * f) / frames;
+            let color = if f == frames {
+                C_CYAN
+            } else if f % 2 == 0 {
+                C_BLUE
+            } else {
+                C_GREEN
+            };
+            for line in &logo_lines {
+                let mut rendered = String::with_capacity(line.len() + 16);
+                for (ci, ch) in line.chars().enumerate() {
+                    if ch == ' ' || f == frames || ci < settled_cols {
+                        rendered.push(ch);
+                    } else if ci < settled_cols + 10 {
+                        let g = GLYPHS[(next_u64() as usize) % GLYPHS.len()];
+                        rendered.push(g);
+                    } else {
+                        rendered.push('\u{2591}');
+                    }
+                }
+                println!("{}{}{}{}", C_BOLD, color, rendered, C_RESET);
+            }
             let _ = out.flush();
-            thread::sleep(Duration::from_millis(22));
+            if f < frames {
+                thread::sleep(Duration::from_millis(38));
+            }
+        }
+    } else {
+        for line in logo_lines {
+            println!("{}{}{}{}", C_BOLD, C_CYAN, line, C_RESET);
         }
     }
 
