@@ -13,7 +13,19 @@ All measurements below were produced by running the compiled `sree.exe` release 
 
 ## Inference Benchmark (`sree --benchmark`)
 
-### Latest (AVX2 + FMA SIMD + Persistent Worker Thread Pool)
+### Latest (Single-`hsum` + 2-Row Tiled AVX2/FMA + Persistent Pool + 12 Threads)
+- **Model Load Time**: 37.98 ms (zero-copy Windows memory-mapped load)
+- **KV + ShortConv Cache (ctx=4096)**: 96.2 MiB
+- **Process RSS (loaded, idle)**: 28.9 MiB
+- **Process RSS (active inference)**: 725.3 MiB
+- **Prompt Tokens**: 44
+- **Generated Tokens**: 32
+- **Prefill Time**: 1,457.85 ms
+- **First-Token Latency**: 1,457.90 ms (**17.1x faster** than baseline)
+- **Decode Speed**: **27.95 tokens/sec** (up from 3.69 tokens/sec — **7.6x faster**)
+- **Sample Output**: `A linked list is a data structure where each element (called a node) contains a value and a reference to the next node in the sequence; it allows for`
+
+### Previous (AVX2 + FMA SIMD + Persistent Pool, 8 Threads)
 - **Model Load Time**: 56.72 ms (zero-copy Windows memory-mapped load)
 - **KV + ShortConv Cache (ctx=2048)**: 48.2 MiB
 - **Process RSS (loaded, idle)**: 28.4 MiB
