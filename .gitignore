@@ -1,0 +1,15 @@
+# Build artifacts
+/target/
+/target-fast/
+Cargo.lock
+
+# Large model files (distributed via GitHub Releases / Git LFS)
+*.gguf
+models/*.gguf
+!models/.gitkeep
+
+# Local user data and logs
+*.log
+.sree/
+history.json
+dist/

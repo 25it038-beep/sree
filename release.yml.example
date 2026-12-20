@@ -1,0 +1,51 @@
+name: SREE Windows x64 Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build release binary
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Run unit tests
+        run: cargo test --release --target x86_64-pc-windows-msvc
+
+      - name: Package distribution
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/pkg | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/sree.exe dist/pkg/
+          Copy-Item scripts/update.ps1 dist/pkg/
+          Copy-Item scripts/uninstall.ps1 dist/pkg/
+          Copy-Item LICENSE dist/pkg/
+          Copy-Item README.md dist/pkg/
+          Compress-Archive -Path dist/pkg/* -DestinationPath dist/sree-windows-x64.zip -Force
+          $hash = (Get-FileHash dist/sree-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  sree-windows-x64.zip" | Out-File -FilePath dist/SHA256SUMS.txt -Encoding ascii
+          Get-Item dist/sree-windows-x64.zip | Select-Object Name, Length
+
+      - name: Upload GitHub Release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/sree-windows-x64.zip
+            dist/SHA256SUMS.txt
+            scripts/install.ps1
