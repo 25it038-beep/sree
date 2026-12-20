@@ -115,5 +115,12 @@ mod tests {
         assert_eq!(res[0].title, "Example & Docs");
         assert_eq!(res[0].url, "https://example.com/docs");
         assert_eq!(res[0].snippet, "Fast local AI guide.");
+
+        assert!(super::search::should_auto_search("who is the CEO of NVIDIA?"));
+        assert!(super::search::should_auto_search("when did Rust 1.0 release?"));
+        assert!(super::search::should_auto_search("what is the latest news today?"));
+        assert!(!super::search::should_auto_search("hello"));
+        assert!(!super::search::should_auto_search("write a linked list in C++"));
+        assert!(!super::search::should_auto_search("who are you?"));
     }
 }

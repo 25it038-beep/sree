@@ -203,6 +203,51 @@ pub fn web_search(query: &str, max_results: usize) -> Result<Vec<SearchResult>, 
     Ok(results)
 }
 
+/// Decide whether a user prompt likely needs live web search (who/when/what-current/news/etc.).
+/// Avoids unnecessary network calls for greetings, coding, math, or conceptual explanations.
+pub fn should_auto_search(input: &str) -> bool {
+    let q = input.trim().to_lowercase();
+    if q.len() < 8 || q.starts_with('/') {
+        return false;
+    }
+
+    // Clearly local/offline tasks: skip search
+    let local_prefixes = [
+        "write ", "code ", "debug ", "fix ", "refactor ", "implement ",
+        "explain ", "teach ", "hello", "hi ", "hey", "thanks", "thank you",
+        "good morning", "good evening", "who are you", "what are you",
+        "translate ", "summarize ", "rewrite ", "calculate ", "solve ",
+    ];
+    if local_prefixes.iter().any(|p| q.starts_with(p)) {
+        return false;
+    }
+
+    // Real-time / temporal / factual lookup triggers
+    let time_keywords = [
+        "today", "yesterday", "tomorrow", "right now", "latest", "current ",
+        "recent ", "news", "weather", "forecast", "temperature in",
+        "price of", "stock price", "score ", "match result", "election",
+        "breaking", "live ", "update on", "release date", "who won",
+        "who is the current", "who is the president", "who is the pm",
+        "who is the ceo", "search ", "look up ", "google ", "find online",
+        "2025", "2026", "2027",
+    ];
+    if time_keywords.iter().any(|k| q.contains(k)) {
+        return true;
+    }
+
+    // Concise factual who / when / what questions
+    let factual_prefixes = [
+        "who is ", "who was ", "who invented ", "who created ", "who founded ",
+        "who owns ", "who runs ", "who made ",
+        "when is ", "when was ", "when did ", "when will ", "when does ",
+        "what happened ", "what is the date", "what time is",
+        "what is the capital of ", "what is the population of ",
+        "what is today", "where is ",
+    ];
+    factual_prefixes.iter().any(|p| q.starts_with(p))
+}
+
 /// Format search results into compact context for the local SREE model.
 pub fn format_results_for_prompt(query: &str, results: &[SearchResult]) -> String {
     let mut prompt = format!(

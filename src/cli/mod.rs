@@ -13,7 +13,7 @@ use crate::gguf::GgufFile;
 use crate::inference::{format_chat_prompt, generate_stream, Lfm2Model};
 use crate::memory::{format_bytes, query_memory_stats, sha256_file};
 use crate::sampling::{Sampler, SamplingParams};
-use crate::search::{format_results_for_prompt, web_search, SearchResult};
+use crate::search::{format_results_for_prompt, should_auto_search, web_search, SearchResult};
 
 /// Global cancellation flag toggled by Ctrl+C during active generation.
 static CANCEL_FLAG: AtomicBool = AtomicBool::new(false);
@@ -231,7 +231,7 @@ pub fn print_help() {
     println!();
     println!("INTERACTIVE COMMANDS:");
     println!("  exit, quit             Close interactive session");
-    println!("  /search <query>        Opt-in web search summarized locally by SREE");
+    println!("  /search <query>        Web search summarized locally (or /search on|off)");
     println!("  /clear                 Clear current conversation history and KV cache");
     println!("  /resume                Restore saved local conversation history");
     println!("  /info                  Show loaded model specs");
@@ -793,6 +793,7 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
     // Start every new session clean for instant first-token latency.
     // Users can type `/resume` to reload saved local history from previous sessions.
     let mut history: Vec<ChatMessage> = Vec::new();
+    let mut auto_search = true;
 
     let mut sampler = make_sampler();
     let params = sampling_params_from_cfg(cfg);
@@ -866,8 +867,18 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
                 );
                 continue;
             }
+            "/search on" => {
+                auto_search = true;
+                println!("Auto web search enabled.\n");
+                continue;
+            }
+            "/search off" => {
+                auto_search = false;
+                println!("Auto web search disabled (100% offline mode).\n");
+                continue;
+            }
             "/help" => {
-                println!("Commands: exit, /search <query>, /clear, /resume, /info, /memory, /help\n");
+                println!("Commands: exit, /search <query>, /search on|off, /clear, /resume, /info, /memory, /help\n");
                 continue;
             }
             _ => {}
@@ -888,6 +899,18 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
                 Err(e) => {
                     println!("  {}Search error: {}{}\n", C_RED, e, C_RESET);
                     continue;
+                }
+            }
+        } else if auto_search && should_auto_search(input) {
+            println!("\n  {}[auto-search] Searching web for \"{}\"...{}", C_DIM, input, C_RESET);
+            match web_search(input, 5) {
+                Ok(results) => {
+                    print_search_results(&results);
+                    format_results_for_prompt(input, &results)
+                }
+                Err(_) => {
+                    println!("  {}[offline fallback: continuing locally]{}", C_DIM, C_RESET);
+                    input.to_string()
                 }
             }
         } else {
