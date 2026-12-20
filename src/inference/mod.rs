@@ -748,6 +748,7 @@ pub fn format_chat_prompt(system_prompt: &str, messages: &[ChatMessage]) -> Stri
 #[derive(Debug, Clone, Copy)]
 pub struct GenerationStats {
     pub prompt_tokens: usize,
+    pub cached_tokens: usize,
     pub generated_tokens: usize,
     pub prefill_time: Duration,
     pub decode_time: Duration,
@@ -789,6 +790,7 @@ where
             String::new(),
             GenerationStats {
                 prompt_tokens: 0,
+                cached_tokens: 0,
                 generated_tokens: 0,
                 prefill_time: Duration::ZERO,
                 decode_time: Duration::ZERO,
@@ -798,13 +800,24 @@ where
         ));
     }
 
-    // Prefill all prompt tokens (only compute logits on the final token)
-    for (i, &tok) in prompt_tokens.iter().enumerate() {
+    // Reuse KV + ShortConv cache when the new prompt strictly extends the existing state.
+    let cached_tokens = if !state.tokens.is_empty()
+        && prompt_tokens.len() > state.tokens.len()
+        && prompt_tokens[..state.tokens.len()] == state.tokens[..]
+    {
+        state.tokens.len()
+    } else {
+        state.reset();
+        0
+    };
+
+    // Prefill only uncached prompt tokens (compute logits only on the final token)
+    for (i, &tok) in prompt_tokens[cached_tokens..].iter().enumerate() {
         if cancel_flag.load(Ordering::Relaxed) {
             interrupted = true;
             break;
         }
-        let is_last = i + 1 == prompt_tokens.len();
+        let is_last = cached_tokens + i + 1 == prompt_tokens.len();
         model.forward(tok, state, is_last, n_threads)?;
     }
 
@@ -818,6 +831,7 @@ where
             full_output,
             GenerationStats {
                 prompt_tokens: prompt_tokens.len(),
+                cached_tokens,
                 generated_tokens: 0,
                 prefill_time,
                 decode_time: Duration::ZERO,
@@ -869,6 +883,7 @@ where
         full_output,
         GenerationStats {
             prompt_tokens: prompt_tokens.len(),
+            cached_tokens,
             generated_tokens,
             prefill_time,
             decode_time,

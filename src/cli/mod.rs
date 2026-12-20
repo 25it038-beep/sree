@@ -795,7 +795,6 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
             );
         }
 
-        state.reset();
         print!("\n{}{}SREE >{} ", C_BOLD, C_GREEN, C_RESET);
         let _ = stdout.lock().flush();
 
@@ -822,18 +821,24 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
             Ok((response, stats)) => {
                 println!();
                 let tps = stats.tokens_per_sec();
+                let cache_note = if stats.cached_tokens > 0 {
+                    format!(" · cached {} tok", stats.cached_tokens)
+                } else {
+                    String::new()
+                };
                 if stats.interrupted {
                     println!(
-                        "  {}↳ [interrupted] {} tokens · {:.1} tok/s{}\n",
-                        C_YELLOW, stats.generated_tokens, tps, C_RESET
+                        "  {}↳ [interrupted] {} tokens · {:.1} tok/s{}{}\n",
+                        C_YELLOW, stats.generated_tokens, tps, cache_note, C_RESET
                     );
                 } else {
                     println!(
-                        "  {}↳ {} tokens · {:.1} tok/s · {:.1}s{}\n",
+                        "  {}↳ {} tokens · {:.1} tok/s · {:.1}s{}{}\n",
                         C_DIM,
                         stats.generated_tokens,
                         tps,
                         (stats.prefill_time + stats.decode_time).as_secs_f64(),
+                        cache_note,
                         C_RESET
                     );
                 }
