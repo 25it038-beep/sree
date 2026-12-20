@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::ChatMessage;
 use crate::gguf::{GgmlType, GgufError, GgufFile, TensorInfo};
+use crate::gpu::VulkanBackend;
 use crate::tensor::{dequant_row, matvec, read_f32_vec, rms_norm, rms_norm_inplace, silu, softmax_inplace};
 use crate::tokenizer::Tokenizer;
 
@@ -88,6 +89,7 @@ pub struct Lfm2Model {
     pub gguf: GgufFile,
     pub config: ModelConfig,
     pub tokenizer: Tokenizer,
+    pub gpu: Option<VulkanBackend>,
     token_embd: WeightRef,
     output_weight: WeightRef,
     token_embd_norm: Vec<f32>,
@@ -317,12 +319,19 @@ impl Lfm2Model {
             has_output_weight,
         };
 
+        let gpu = if std::env::var("SREE_NO_GPU").is_ok() {
+            None
+        } else {
+            VulkanBackend::new(gguf.raw_bytes()).ok()
+        };
+
         let load_time = t0.elapsed();
         Ok((
             Self {
                 gguf,
                 config,
                 tokenizer,
+                gpu,
                 token_embd,
                 output_weight,
                 token_embd_norm,
@@ -401,6 +410,16 @@ impl Lfm2Model {
     }
 
     #[inline]
+    fn do_matvec(&self, out: &mut [f32], w: &WeightRef, x: &[f32], n_threads: usize) {
+        if let Some(ref gpu) = self.gpu {
+            if w.rows >= 512 && gpu.matvec(out, w.offset, w.ggml_type, x, w.rows, w.cols) {
+                return;
+            }
+        }
+        matvec(out, self.weight_slice(w), w.ggml_type, x, w.rows, w.cols, n_threads);
+    }
+
+    #[inline]
     fn weight_slice(&self, w: &WeightRef) -> &[u8] {
         // Safety bounds already verified during GgufFile::open
         let base = self.tensor_raw_slice(w.offset, w.byte_len);
@@ -476,16 +495,7 @@ impl Lfm2Model {
                     out_proj,
                     cache_idx,
                 } => {
-                    let in_bytes = self.weight_slice(in_proj);
-                    matvec(
-                        &mut state.bcx,
-                        in_bytes,
-                        in_proj.ggml_type,
-                        &state.xb,
-                        in_proj.rows,
-                        in_proj.cols,
-                        n_threads,
-                    );
+                    self.do_matvec(&mut state.bcx, in_proj, &state.xb, n_threads);
 
                     // LFM2 in_proj output layout: [B, C, x] each of length d_model
                     let d = c.n_embd;
@@ -514,16 +524,7 @@ impl Lfm2Model {
                         state.conv_y[i] = c_slice[i] * acc;
                     }
 
-                    let out_bytes = self.weight_slice(out_proj);
-                    matvec(
-                        &mut state.xb2,
-                        out_bytes,
-                        out_proj.ggml_type,
-                        &state.conv_y,
-                        out_proj.rows,
-                        out_proj.cols,
-                        n_threads,
-                    );
+                    self.do_matvec(&mut state.xb2, out_proj, &state.conv_y, n_threads);
                 }
                 BlockOperator::Attention {
                     n_kv_heads,
@@ -542,33 +543,9 @@ impl Lfm2Model {
                     let gqa_ratio = n_heads / kv_heads;
                     let half_dim = head_dim / 2;
 
-                    matvec(
-                        &mut state.q,
-                        self.weight_slice(q_proj),
-                        q_proj.ggml_type,
-                        &state.xb,
-                        q_proj.rows,
-                        q_proj.cols,
-                        n_threads,
-                    );
-                    matvec(
-                        &mut state.k[..kv_dim],
-                        self.weight_slice(k_proj),
-                        k_proj.ggml_type,
-                        &state.xb,
-                        k_proj.rows,
-                        k_proj.cols,
-                        n_threads,
-                    );
-                    matvec(
-                        &mut state.v[..kv_dim],
-                        self.weight_slice(v_proj),
-                        v_proj.ggml_type,
-                        &state.xb,
-                        v_proj.rows,
-                        v_proj.cols,
-                        n_threads,
-                    );
+                    self.do_matvec(&mut state.q, q_proj, &state.xb, n_threads);
+                    self.do_matvec(&mut state.k[..kv_dim], k_proj, &state.xb, n_threads);
+                    self.do_matvec(&mut state.v[..kv_dim], v_proj, &state.xb, n_threads);
 
                     // Per-head Q/K RMSNorm + NeoX (split-half) RoPE
                     let cos_row = &state.rope_cos[pos * half_dim..(pos + 1) * half_dim];
@@ -639,15 +616,7 @@ impl Lfm2Model {
                         }
                     }
 
-                    matvec(
-                        &mut state.xb2,
-                        self.weight_slice(out_proj),
-                        out_proj.ggml_type,
-                        &state.att_out,
-                        out_proj.rows,
-                        out_proj.cols,
-                        n_threads,
-                    );
+                    self.do_matvec(&mut state.xb2, out_proj, &state.att_out, n_threads);
                 }
             }
 
@@ -658,36 +627,12 @@ impl Lfm2Model {
 
             // 4. FFN RMSNorm + SwiGLU
             rms_norm(&mut state.xb, &state.x, &layer.ffn_norm, eps);
-            matvec(
-                &mut state.gate,
-                self.weight_slice(&layer.ffn_gate),
-                layer.ffn_gate.ggml_type,
-                &state.xb,
-                layer.ffn_gate.rows,
-                layer.ffn_gate.cols,
-                n_threads,
-            );
-            matvec(
-                &mut state.up,
-                self.weight_slice(&layer.ffn_up),
-                layer.ffn_up.ggml_type,
-                &state.xb,
-                layer.ffn_up.rows,
-                layer.ffn_up.cols,
-                n_threads,
-            );
+            self.do_matvec(&mut state.gate, &layer.ffn_gate, &state.xb, n_threads);
+            self.do_matvec(&mut state.up, &layer.ffn_up, &state.xb, n_threads);
             for i in 0..c.n_ff {
                 state.gate[i] = silu(state.gate[i]) * state.up[i];
             }
-            matvec(
-                &mut state.ffn_out,
-                self.weight_slice(&layer.ffn_down),
-                layer.ffn_down.ggml_type,
-                &state.gate,
-                layer.ffn_down.rows,
-                layer.ffn_down.cols,
-                n_threads,
-            );
+            self.do_matvec(&mut state.ffn_out, &layer.ffn_down, &state.gate, n_threads);
 
             // 5. Residual add
             for i in 0..c.n_embd {
@@ -700,15 +645,7 @@ impl Lfm2Model {
 
         if compute_logits {
             rms_norm(&mut state.xb, &state.x, &self.token_embd_norm, eps);
-            matvec(
-                &mut state.logits,
-                self.weight_slice(&self.output_weight),
-                self.output_weight.ggml_type,
-                &state.xb,
-                self.output_weight.rows,
-                self.output_weight.cols,
-                n_threads,
-            );
+            self.do_matvec(&mut state.logits, &self.output_weight, &state.xb, n_threads);
         }
 
         Ok(())

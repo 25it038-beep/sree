@@ -4,6 +4,7 @@
 mod cli;
 mod config;
 mod gguf;
+mod gpu;
 mod inference;
 mod memory;
 mod sampling;

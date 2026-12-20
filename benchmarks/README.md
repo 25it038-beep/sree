@@ -13,7 +13,19 @@ All measurements below were produced by running the compiled `sree.exe` release 
 
 ## Inference Benchmark (`sree --benchmark`)
 
-### Latest (Single-`hsum` + 2-Row Tiled AVX2/FMA + Persistent Pool + 12 Threads)
+### Latest (Vulkan Compute — NVIDIA GeForce RTX 3050 6GB Laptop GPU)
+- **Compute Backend**: Vulkan (`vulkan-1.dll`, zero extra runtime DLLs, auto-fallback to CPU)
+- **Model Load Time**: 5,835.30 ms (includes one-shot 697 MiB VRAM upload)
+- **KV + ShortConv Cache (ctx=4096)**: 96.2 MiB
+- **Process RSS (loaded / active)**: 821.2 MiB / 823.5 MiB
+- **Prompt Tokens**: 44
+- **Generated Tokens**: 32
+- **Prefill Time**: 1,278.49 ms
+- **First-Token Latency**: **1,278.88 ms** (**19.5x faster** than baseline)
+- **Decode Speed**: **33.53 tokens/sec** (**9.1x faster** than 3.69 tok/s baseline)
+- **Sample Output**: `A linked list is a data structure where each element (called a node) contains a value and a reference to the next node in the sequence; it allows for`
+
+### Previous (Single-`hsum` + 2-Row Tiled AVX2/FMA + Persistent Pool + 12 Threads)
 - **Model Load Time**: 37.98 ms (zero-copy Windows memory-mapped load)
 - **KV + ShortConv Cache (ctx=4096)**: 96.2 MiB
 - **Process RSS (loaded, idle)**: 28.9 MiB

@@ -67,7 +67,7 @@ const C_YELLOW: &str = "\x1b[38;5;221m";
 const C_RED: &str = "\x1b[38;5;203m";
 const C_BORDER: &str = "\x1b[38;5;240m";
 
-fn print_banner(model_loaded: bool, mem_note: Option<&str>, animate: bool) {
+fn print_banner(model_loaded: bool, mem_note: Option<&str>, runtime_label: &str, animate: bool) {
     let mut out = io::stdout();
     println!();
     let logo_lines = [
@@ -148,9 +148,9 @@ fn print_banner(model_loaded: bool, mem_note: Option<&str>, animate: bool) {
     let bar = "\u{2500}".repeat(62);
     println!("  {}\u{256d}{}\u{256e}{}", C_BORDER, bar, C_RESET);
     println!(
-        "  {}\u{2502}{}  {}Model{}: {}   {}Runtime{}: Local CPU   {}Net{}: Offline   {}│{}",
+        "  {}\u{2502}{}  {}Model{}: {}   {}Runtime{}: {}   {}Net{}: Offline",
         C_BORDER, C_RESET, C_BOLD, C_RESET, if model_loaded { format!("{}Loaded{}", C_GREEN, C_RESET) } else { format!("{}Missing{}", C_RED, C_RESET) },
-        C_BOLD, C_RESET, C_BOLD, C_RESET, C_BORDER, C_RESET
+        C_BOLD, C_RESET, runtime_label, C_BOLD, C_RESET
     );
     if let Some(note) = mem_note {
         println!(
@@ -701,6 +701,10 @@ fn run_benchmark(cfg: &Config, model_override: Option<&Path>) -> i32 {
         Ok((output, stats)) => {
             println!();
             println!("=== Benchmark Results (Real Local Inference) ===");
+            println!(
+                "  Compute Backend      : {}",
+                model.gpu.as_ref().map(|g| format!("Vulkan ({})", g.device_name)).unwrap_or_else(|| "Local CPU (AVX2/FMA)".to_string())
+            );
             println!("  Model File           : {} ({})", path.display(), format_bytes(model_bytes));
             println!("  Model Load Time      : {:.2} ms", load_time.as_secs_f64() * 1000.0);
             println!("  KV + Conv Cache ({}) : {}", cfg.context_length, format_bytes(kv_bytes));
@@ -725,7 +729,7 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
     let (mut model, _path, load_time) = match load_verified_model(cfg, model_override) {
         Ok(m) => m,
         Err(e) => {
-            print_banner(false, None, false);
+            print_banner(false, None, "Local CPU", false);
             eprintln!("Error: {}", e);
             return 1;
         }
@@ -733,13 +737,21 @@ fn run_interactive(cfg: &Config, model_override: Option<&Path>) -> i32 {
 
     let mut state = model.new_state(cfg.context_length);
     let mem = query_memory_stats();
+    let runtime_label = model
+        .gpu
+        .as_ref()
+        .map(|g| {
+            let short: String = g.device_name.chars().take(24).collect();
+            format!("Vulkan ({})", short)
+        })
+        .unwrap_or_else(|| "Local CPU".to_string());
     let mem_note = format!(
         "{} RSS · Load {:.0} ms · {} threads",
         format_bytes(mem.process_rss_bytes),
         load_time.as_secs_f64() * 1000.0,
         cfg.threads
     );
-    print_banner(true, Some(&mem_note), true);
+    print_banner(true, Some(&mem_note), &runtime_label, true);
 
     let mut history: Vec<ChatMessage> = if cfg.save_history {
         load_history()

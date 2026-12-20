@@ -1,0 +1,94 @@
+#version 450
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+
+// One workgroup per output row; 64 threads reduce across all Q6_K blocks in parallel.
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0) readonly buffer WeightBuf {
+    uint8_t w_bytes[];
+};
+layout(set = 0, binding = 1) readonly buffer InputBuf {
+    float x[];
+};
+layout(set = 0, binding = 2) writeonly buffer OutputBuf {
+    float out_y[];
+};
+
+layout(push_constant) uniform Params {
+    uint w_offset;   // byte offset of this matrix in WeightBuf
+    uint rows;
+    uint cols;       // multiple of 256
+    uint x_offset;   // float offset
+    uint out_offset; // float offset
+} pc;
+
+shared float sdata[64];
+
+float load_f16_le(uint byte_off) {
+    uint lo = uint(w_bytes[byte_off]);
+    uint hi = uint(w_bytes[byte_off + 1u]);
+    return unpackHalf2x16(lo | (hi << 8u)).x;
+}
+
+void main() {
+    uint row = gl_WorkGroupID.x;
+    uint tid = gl_LocalInvocationID.x;
+    if (row >= pc.rows) return;
+
+    uint n_blocks = pc.cols >> 8u;
+    uint rbytes = n_blocks * 210u;
+    uint row_base = pc.w_offset + row * rbytes;
+
+    float sum = 0.0;
+    for (uint b = 0u; b < n_blocks; b++) {
+        uint bp = row_base + b * 210u;
+        uint ql = bp;
+        uint qh = bp + 128u;
+        uint sc = bp + 192u;
+        float d = load_f16_le(bp + 208u);
+        uint x_base = pc.x_offset + (b << 8u);
+
+        // 64 threads = 2 halves * 32 lanes
+        uint half_idx = tid >> 5u; // 0 or 1
+        uint l = tid & 31u;        // 0..31
+        uint n = half_idx * 128u;
+        uint ql_off = half_idx * 64u;
+        uint qh_off = half_idx * 32u;
+        uint sc_off = half_idx * 8u;
+        uint is = l >> 4u;         // 0 or 1
+
+        uint qh_b = uint(w_bytes[qh + qh_off + l]);
+        uint ql_lo = uint(w_bytes[ql + ql_off + l]);
+        uint ql_hi = uint(w_bytes[ql + ql_off + l + 32u]);
+
+        float q1 = float(int((ql_lo & 0x0fu) | ((qh_b & 3u) << 4u)) - 32);
+        float q2 = float(int((ql_hi & 0x0fu) | (((qh_b >> 2u) & 3u) << 4u)) - 32);
+        float q3 = float(int((ql_lo >> 4u)   | (((qh_b >> 4u) & 3u) << 4u)) - 32);
+        float q4 = float(int((ql_hi >> 4u)   | (((qh_b >> 6u) & 3u) << 4u)) - 32);
+
+        float s0 = float(int8_t(w_bytes[sc + sc_off + is]));
+        float s2 = float(int8_t(w_bytes[sc + sc_off + is + 2u]));
+        float s4 = float(int8_t(w_bytes[sc + sc_off + is + 4u]));
+        float s6 = float(int8_t(w_bytes[sc + sc_off + is + 6u]));
+
+        sum += d * (
+            s0 * q1 * x[x_base + n + l] +
+            s2 * q2 * x[x_base + n + l + 32u] +
+            s4 * q3 * x[x_base + n + l + 64u] +
+            s6 * q4 * x[x_base + n + l + 96u]
+        );
+    }
+
+    sdata[tid] = sum;
+    barrier();
+    for (uint s = 32u; s > 0u; s >>= 1u) {
+        if (tid < s) {
+            sdata[tid] += sdata[tid + s];
+        }
+        barrier();
+    }
+    if (tid == 0u) {
+        out_y[pc.out_offset + row] = sdata[0];
+    }
+}

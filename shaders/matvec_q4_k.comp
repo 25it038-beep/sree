@@ -1,0 +1,102 @@
+#version 450
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+
+// One workgroup per output row; 64 threads reduce across all Q4_K blocks in parallel.
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0) readonly buffer WeightBuf {
+    uint8_t w_bytes[];
+};
+layout(set = 0, binding = 1) readonly buffer InputBuf {
+    float x[];
+};
+layout(set = 0, binding = 2) writeonly buffer OutputBuf {
+    float out_y[];
+};
+
+layout(push_constant) uniform Params {
+    uint w_offset;   // byte offset of this matrix in WeightBuf
+    uint rows;
+    uint cols;       // multiple of 256
+    uint x_offset;   // float offset (usually 0)
+    uint out_offset; // float offset (usually 0)
+} pc;
+
+shared float sdata[64];
+
+void get_scale_min_k4(uint j, uint base, out float sc, out float mn) {
+    if (j < 4u) {
+        sc = float(uint(w_bytes[base + j]) & 63u);
+        mn = float(uint(w_bytes[base + j + 4u]) & 63u);
+    } else {
+        uint s1 = uint(w_bytes[base + j + 4u]);
+        uint s2 = uint(w_bytes[base + j - 4u]);
+        uint s3 = uint(w_bytes[base + j]);
+        sc = float((s1 & 0x0fu) | ((s2 >> 6u) << 4u));
+        mn = float((s1 >> 4u) | ((s3 >> 6u) << 4u));
+    }
+}
+
+float load_f16_le(uint byte_off) {
+    uint lo = uint(w_bytes[byte_off]);
+    uint hi = uint(w_bytes[byte_off + 1u]);
+    return unpackHalf2x16(lo | (hi << 8u)).x;
+}
+
+void main() {
+    uint row = gl_WorkGroupID.x;
+    uint tid = gl_LocalInvocationID.x;
+    if (row >= pc.rows) return;
+
+    uint n_blocks = pc.cols >> 8u; // / 256
+    uint rbytes = n_blocks * 144u;
+    uint row_base = pc.w_offset + row * rbytes;
+
+    float sum = 0.0;
+    for (uint b = 0u; b < n_blocks; b++) {
+        uint bp = row_base + b * 144u;
+        float d = load_f16_le(bp);
+        float dmin = load_f16_le(bp + 2u);
+        uint sc_base = bp + 4u;
+        uint q_base = bp + 16u;
+        uint x_base = pc.x_offset + (b << 8u);
+
+        // 64 threads cover 256 elements = 4 elements each.
+        // Map tid (0..63) to chunk (0..3) and lane l (0..31) twice:
+        uint chunk = tid >> 4u;      // 0..3
+        uint l_start = (tid & 15u) << 1u; // 0,2,4,...,30
+
+        float sc1, m1, sc2, m2;
+        get_scale_min_k4(chunk * 2u, sc_base, sc1, m1);
+        get_scale_min_k4(chunk * 2u + 1u, sc_base, sc2, m2);
+        float d1 = d * sc1;
+        float mn1 = dmin * m1;
+        float d2 = d * sc2;
+        float mn2 = dmin * m2;
+
+        uint qb = q_base + chunk * 32u + l_start;
+        uint x1 = x_base + chunk * 64u + l_start;
+        uint x2 = x1 + 32u;
+
+        uint q0 = uint(w_bytes[qb]);
+        uint q1 = uint(w_bytes[qb + 1u]);
+
+        sum += (d1 * float(q0 & 0x0fu) - mn1) * x[x1];
+        sum += (d1 * float(q1 & 0x0fu) - mn1) * x[x1 + 1u];
+        sum += (d2 * float(q0 >> 4u)   - mn2) * x[x2];
+        sum += (d2 * float(q1 >> 4u)   - mn2) * x[x2 + 1u];
+    }
+
+    sdata[tid] = sum;
+    barrier();
+    for (uint s = 32u; s > 0u; s >>= 1u) {
+        if (tid < s) {
+            sdata[tid] += sdata[tid + s];
+        }
+        barrier();
+    }
+    if (tid == 0u) {
+        out_y[pc.out_offset + row] = sdata[0];
+    }
+}

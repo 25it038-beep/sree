@@ -456,6 +456,12 @@ impl GgufFile {
         &self.mmap.as_slice()[info.offset..info.offset + info.byte_len]
     }
 
+    /// Raw mapped file bytes (used for one-shot upload to GPU VRAM).
+    #[inline]
+    pub fn raw_bytes(&self) -> &[u8] {
+        self.mmap.as_slice()
+    }
+
     pub fn architecture(&self) -> &str {
         self.get_str("general.architecture").unwrap_or("unknown")
     }
